@@ -2,9 +2,17 @@ import crypto from 'crypto';
 import dotenv from 'dotenv';
 import mongoose from 'mongoose';
 import Razorpay from 'razorpay';
+import Booking from '../models/Booking.js';
 import Payment from '../models/Payment.js';
 
 dotenv.config();
+
+export const canUserPayForBooking = (bookingRecord, user) => {
+    if (!bookingRecord || !user) return false;
+    if (user.role === 'admin') return true;
+    const requesterId = user.id ?? user._id;
+    return Boolean(requesterId && bookingRecord.user?.toString() === String(requesterId));
+};
 
 let razorpayClient = null;
 
@@ -104,8 +112,29 @@ export const verifyPayment = async (req, res) => {
             return res.status(500).json({ message: 'Payment gateway secret is not configured' });
         }
 
+        const bookingRecord = await Booking.findById(targetBooking);
+        if (!bookingRecord) {
+            return res.status(404).json({ message: 'Booking not found' });
+        }
+
+        if (!canUserPayForBooking(bookingRecord, req.user)) {
+            return res.status(403).json({ message: 'Not authorized to pay for this booking' });
+        }
+
+        if (bookingRecord.status === 'cancelled') {
+            return res.status(400).json({ message: 'Cannot pay for a cancelled booking' });
+        }
+
         if (!verifyPaymentSignature(razorpay_order_id, razorpay_payment_id, razorpay_signature, secret)) {
             return res.status(400).json({ message: 'Invalid payment signature' });
+        }
+
+        const existingPayment = await Payment.findOne({
+            razorpayOrderId: razorpay_order_id,
+            status: 'completed',
+        });
+        if (existingPayment) {
+            return res.json(existingPayment);
         }
 
         const normalizedCurrency =
@@ -121,6 +150,11 @@ export const verifyPayment = async (req, res) => {
             razorpaySignature: razorpay_signature,
             status: 'completed',
         });
+
+        if (bookingRecord.status === 'pending') {
+            bookingRecord.status = 'confirmed';
+            await bookingRecord.save();
+        }
 
         return res.json(payment);
     } catch (error) {
