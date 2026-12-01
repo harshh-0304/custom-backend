@@ -2,6 +2,35 @@ import mongoose from 'mongoose';
 import Listing from '../models/Listing.js';
 
 const UPDATABLE_FIELDS = ['title', 'description', 'pricePerNight', 'location', 'amenities', 'images', 'availability'];
+const DEFAULT_LIMIT = 20;
+const MAX_LIMIT = 100;
+
+const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+export const buildListingFilter = (query = {}) => {
+    const filter = {};
+    if (typeof query.location === 'string' && query.location.trim()) {
+        filter.location = { $regex: escapeRegex(query.location.trim()), $options: 'i' };
+    }
+
+    const priceRange = {};
+    if (query.minPrice !== undefined && query.minPrice !== '') {
+        const min = Number(query.minPrice);
+        if (Number.isFinite(min) && min >= 0) priceRange.$gte = min;
+    }
+    if (query.maxPrice !== undefined && query.maxPrice !== '') {
+        const max = Number(query.maxPrice);
+        if (Number.isFinite(max) && max >= 0) priceRange.$lte = max;
+    }
+    if (Object.keys(priceRange).length > 0) {
+        filter.pricePerNight = priceRange;
+    }
+
+    if (query.available === 'true') filter.availability = true;
+    else if (query.available === 'false') filter.availability = false;
+
+    return filter;
+};
 
 export const canModifyListing = (listing, user) => {
     if (!listing || !user) return false;
@@ -52,7 +81,20 @@ export const createListing = async (req, res) => {
 
 export const getListings = async (req, res) => {
     try {
-        const listings = await Listing.find().populate('host', 'name email');
+        const filter = buildListingFilter(req.query);
+        const rawPage = Number.parseInt(String(req.query?.page ?? '1'), 10);
+        const rawLimit = Number.parseInt(String(req.query?.limit ?? DEFAULT_LIMIT), 10);
+        const page = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
+        const limit =
+            Number.isFinite(rawLimit) && rawLimit > 0
+                ? Math.min(rawLimit, MAX_LIMIT)
+                : DEFAULT_LIMIT;
+
+        const listings = await Listing.find(filter)
+            .populate('host', 'name email')
+            .sort({ createdAt: -1 })
+            .skip((page - 1) * limit)
+            .limit(limit);
         return res.json(listings);
     } catch (error) {
         return res.status(500).json({ message: error.message });
