@@ -3,7 +3,6 @@ import Listing from '../models/Listing.js';
 
 const UPDATABLE_FIELDS = ['title', 'description', 'pricePerNight', 'location', 'amenities', 'images', 'availability'];
 
-/** Check whether the authenticated user owns the listing or holds admin privileges. */
 export const canModifyListing = (listing, user) => {
     if (!listing || !user) return false;
     if (user.role === 'admin') return true;
@@ -16,7 +15,6 @@ const parsePositivePrice = (value) => {
     return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
 };
 
-// Create Listing
 export const createListing = async (req, res) => {
     try {
         const { title, description, pricePerNight, location, amenities, images } = req.body ?? {};
@@ -52,7 +50,6 @@ export const createListing = async (req, res) => {
     }
 };
 
-// Get All Listings
 export const getListings = async (req, res) => {
     try {
         const listings = await Listing.find().populate('host', 'name email');
@@ -62,7 +59,6 @@ export const getListings = async (req, res) => {
     }
 };
 
-// Get Single Listing
 export const getListing = async (req, res) => {
     try {
         if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
@@ -80,7 +76,6 @@ export const getListing = async (req, res) => {
     }
 };
 
-// Update Listing
 export const updateListing = async (req, res) => {
     try {
         if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
@@ -118,7 +113,6 @@ export const updateListing = async (req, res) => {
     }
 };
 
-// Delete Listing
 export const deleteListing = async (req, res) => {
     try {
         if (!mongoose.Types.ObjectId.isValid(req.params.id)) {

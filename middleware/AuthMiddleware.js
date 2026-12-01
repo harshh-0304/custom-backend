@@ -2,9 +2,6 @@ import jwt from "jsonwebtoken";
 import User from "../models/User.js";
 import { AppError } from "./ErrorMiddleware.js";
 
-/**
- * Extract bearer token from Authorization header or cookies when present.
- */
 export const extractToken = (req) => {
   const authHeader = req.headers?.authorization;
   if (typeof authHeader === "string" && authHeader.startsWith("Bearer ")) {
@@ -19,9 +16,6 @@ export const extractToken = (req) => {
   return null;
 };
 
-/**
- * Verify JWT access token and attach authenticated user (excluding password) to req.user.
- */
 export const protect = async (req, res, next) => {
   try {
     const token = extractToken(req);
@@ -49,9 +43,6 @@ export const protect = async (req, res, next) => {
 
 export const isAuthenticatedUser = protect;
 
-/**
- * Restrict route access to users possessing one of the permitted roles.
- */
 export const authorizeRoles = (...roles) => {
   return (req, res, next) => {
     if (!req.user || !roles.includes(req.user.role)) {

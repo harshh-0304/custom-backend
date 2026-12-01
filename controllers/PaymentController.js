@@ -8,7 +8,6 @@ dotenv.config();
 
 let razorpayClient = null;
 
-/** Lazily create the Razorpay SDK client so tests and imports do not fail without credentials. */
 const getRazorpayClient = () => {
     const keyId = process.env.RAZORPAY_KEY_ID;
     const keySecret = process.env.RAZORPAY_KEY_SECRET;
@@ -21,7 +20,6 @@ const getRazorpayClient = () => {
     return razorpayClient;
 };
 
-/** Constant-time Razorpay HMAC-SHA256 signature verification helper. */
 export const verifyPaymentSignature = (orderId, paymentId, signature, secret) => {
     if (
         typeof orderId !== 'string' || !orderId ||
@@ -46,7 +44,6 @@ export const verifyPaymentSignature = (orderId, paymentId, signature, secret) =>
     return crypto.timingSafeEqual(expectedBuf, providedBuf);
 };
 
-// Create Payment Order
 export const createOrder = async (req, res) => {
     try {
         const { amount, currency = 'INR' } = req.body ?? {};
@@ -76,7 +73,6 @@ export const createOrder = async (req, res) => {
     }
 };
 
-// Verify Payment Signature
 export const verifyPayment = async (req, res) => {
     try {
         if (!req.user?.id) {
@@ -132,7 +128,6 @@ export const verifyPayment = async (req, res) => {
     }
 };
 
-// Get User Payment History
 export const getPaymentHistory = async (req, res) => {
     try {
         if (!req.user?.id) {

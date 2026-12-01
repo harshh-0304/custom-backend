@@ -2,7 +2,6 @@ import mongoose from 'mongoose';
 import Booking from '../models/Booking.js';
 import Listing from '../models/Listing.js';
 
-/** Validate booking input payload and return normalized values or an error message. */
 export const validateBookingInput = ({ listing, checkIn, checkOut, totalAmount }) => {
     if (!mongoose.Types.ObjectId.isValid(listing)) {
         return { error: 'Invalid listing ID' };
@@ -32,7 +31,6 @@ export const validateBookingInput = ({ listing, checkIn, checkOut, totalAmount }
     };
 };
 
-// Create Booking
 export const createBooking = async (req, res) => {
     try {
         if (!req.user?.id) {
@@ -60,7 +58,6 @@ export const createBooking = async (req, res) => {
     }
 };
 
-// Get User Bookings
 export const getUserBookings = async (req, res) => {
     try {
         if (!req.user?.id) {
@@ -76,7 +73,6 @@ export const getUserBookings = async (req, res) => {
     }
 };
 
-// Cancel Booking
 export const cancelBooking = async (req, res) => {
     try {
         if (!req.user?.id) {

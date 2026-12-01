@@ -1,6 +1,3 @@
-/**
- * Operational application error with an explicit HTTP status code.
- */
 export class AppError extends Error {
   constructor(message, statusCode = 500) {
     super(message);
@@ -11,9 +8,6 @@ export class AppError extends Error {
   }
 }
 
-/**
- * Global Express error handling middleware.
- */
 const errorHandler = (err, req, res, _next) => {
   let statusCode = err?.statusCode || 500;
   let message = err?.message || "Internal server error";
