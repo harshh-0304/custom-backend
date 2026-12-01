@@ -1,48 +1,149 @@
-import Razorpay from 'razorpay';
-import dotenv from 'dotenv';
 import crypto from 'crypto';
+import dotenv from 'dotenv';
+import mongoose from 'mongoose';
+import Razorpay from 'razorpay';
 import Payment from '../models/Payment.js';
 
 dotenv.config();
 
-// Initialize Razorpay
-const razorpay = new Razorpay({
-    key_id: process.env.RAZORPAY_KEY_ID,
-    key_secret: process.env.RAZORPAY_KEY_SECRET,
-});
+let razorpayClient = null;
+
+/** Lazily create the Razorpay SDK client so tests and imports do not fail without credentials. */
+const getRazorpayClient = () => {
+    const keyId = process.env.RAZORPAY_KEY_ID;
+    const keySecret = process.env.RAZORPAY_KEY_SECRET;
+    if (!keyId || !keySecret) {
+        throw new Error('Payment gateway credentials are not configured');
+    }
+    if (!razorpayClient) {
+        razorpayClient = new Razorpay({ key_id: keyId, key_secret: keySecret });
+    }
+    return razorpayClient;
+};
+
+/** Constant-time Razorpay HMAC-SHA256 signature verification helper. */
+export const verifyPaymentSignature = (orderId, paymentId, signature, secret) => {
+    if (
+        typeof orderId !== 'string' || !orderId ||
+        typeof paymentId !== 'string' || !paymentId ||
+        typeof signature !== 'string' || !signature ||
+        typeof secret !== 'string' || !secret
+    ) {
+        return false;
+    }
+
+    const expectedHex = crypto
+        .createHmac('sha256', secret)
+        .update(`${orderId}|${paymentId}`)
+        .digest('hex');
+
+    const expectedBuf = Buffer.from(expectedHex, 'utf8');
+    const providedBuf = Buffer.from(signature, 'utf8');
+    if (expectedBuf.length !== providedBuf.length) {
+        return false;
+    }
+
+    return crypto.timingSafeEqual(expectedBuf, providedBuf);
+};
 
 // Create Payment Order
 export const createOrder = async (req, res) => {
     try {
-        const { amount, currency } = req.body;
-        const options = { amount: amount * 100, currency, receipt: `receipt_${Date.now()}` };
-        const order = await razorpay.orders.create(options);
+        const { amount, currency = 'INR' } = req.body ?? {};
+        const numericAmount = Number(amount);
+        if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+            return res.status(400).json({ message: 'amount must be a positive number' });
+        }
 
-        res.json(order);
+        const amountInPaise = Math.round(numericAmount * 100);
+        if (amountInPaise <= 0) {
+            return res.status(400).json({ message: 'amount must be at least 1 paisa' });
+        }
+
+        const normalizedCurrency =
+            typeof currency === 'string' && currency.trim() ? currency.trim().toUpperCase() : 'INR';
+
+        const client = getRazorpayClient();
+        const order = await client.orders.create({
+            amount: amountInPaise,
+            currency: normalizedCurrency,
+            receipt: `receipt_${Date.now()}`,
+        });
+
+        return res.json(order);
     } catch (error) {
-        res.status(500).json({ message: error.message });
+        return res.status(500).json({ message: error.message });
     }
 };
 
 // Verify Payment Signature
 export const verifyPayment = async (req, res) => {
     try {
-        const { razorpay_payment_id, razorpay_order_id, razorpay_signature } = req.body;
-        const generatedSignature = crypto
-            .createHmac('sha256', process.env.RAZORPAY_KEY_SECRET)
-            .update(`${razorpay_order_id}|${razorpay_payment_id}`)
-            .digest('hex');
+        if (!req.user?.id) {
+            return res.status(401).json({ message: 'Not authorized' });
+        }
 
-        if (generatedSignature !== razorpay_signature) {
+        const {
+            razorpay_payment_id,
+            razorpay_order_id,
+            razorpay_signature,
+            booking,
+            bookingId,
+            amount,
+            currency = 'INR',
+        } = req.body ?? {};
+
+        const targetBooking = booking ?? bookingId;
+        if (!mongoose.Types.ObjectId.isValid(targetBooking)) {
+            return res.status(400).json({ message: 'Valid booking ID is required' });
+        }
+
+        const numericAmount = Number(amount);
+        if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+            return res.status(400).json({ message: 'amount must be a positive number' });
+        }
+
+        const secret = process.env.RAZORPAY_KEY_SECRET;
+        if (!secret) {
+            return res.status(500).json({ message: 'Payment gateway secret is not configured' });
+        }
+
+        if (!verifyPaymentSignature(razorpay_order_id, razorpay_payment_id, razorpay_signature, secret)) {
             return res.status(400).json({ message: 'Invalid payment signature' });
         }
 
-        const payment = await Payment.create({ 
-            user: req.user.id, razorpayPaymentId: razorpay_payment_id, razorpayOrderId: razorpay_order_id, razorpaySignature: razorpay_signature, status: 'completed' 
+        const normalizedCurrency =
+            typeof currency === 'string' && currency.trim() ? currency.trim().toUpperCase() : 'INR';
+
+        const payment = await Payment.create({
+            user: req.user.id,
+            booking: targetBooking,
+            amount: numericAmount,
+            currency: normalizedCurrency,
+            razorpayPaymentId: razorpay_payment_id,
+            razorpayOrderId: razorpay_order_id,
+            razorpaySignature: razorpay_signature,
+            status: 'completed',
         });
 
-        res.json(payment);
+        return res.json(payment);
     } catch (error) {
-        res.status(500).json({ message: error.message });
+        return res.status(500).json({ message: error.message });
+    }
+};
+
+// Get User Payment History
+export const getPaymentHistory = async (req, res) => {
+    try {
+        if (!req.user?.id) {
+            return res.status(401).json({ message: 'Not authorized' });
+        }
+
+        const payments = await Payment.find({ user: req.user.id })
+            .populate('booking')
+            .sort({ createdAt: -1 });
+        return res.json(payments);
+    } catch (error) {
+        return res.status(500).json({ message: error.message });
     }
 };
