@@ -6,14 +6,14 @@ import {
     UpdateListing,
     DeleteListing
 } from '../controllers/ListingController.js';
-import AuthMiddleware from '../middleware/AuthMiddleware.js';
+import { protect, authorizeRoles } from '../middleware/AuthMiddleware.js';
 
 const Router = express.Router();
 
-Router.post('/', AuthMiddleware, CreateListing);
+Router.post('/', protect, authorizeRoles('host', 'admin'), CreateListing);
 Router.get('/', GetListings);
 Router.get('/:id', GetListingById);
-Router.put('/:id', AuthMiddleware, UpdateListing);
-Router.delete('/:id', AuthMiddleware, DeleteListing);
+Router.put('/:id', protect, authorizeRoles('host', 'admin'), UpdateListing);
+Router.delete('/:id', protect, authorizeRoles('host', 'admin'), DeleteListing);
 
 export default Router;
