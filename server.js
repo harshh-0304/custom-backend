@@ -1,9 +1,10 @@
 import express from "express";
 import cors from "cors";
 import dotenv from "dotenv";
+import mongoose from "mongoose";
 import path from "path";
 import { fileURLToPath } from "url";
-import connectDB from "./config/db.js";
+import connectDB, { disconnectDB } from "./config/db.js";
 import userRoutes from "./routes/UserRoutes.js";
 import listingRoutes from "./routes/ListingRoutes.js";
 import bookingRoutes from "./routes/BookingRoutes.js";
@@ -18,6 +19,13 @@ const allowedOrigins = (process.env.CORS_ORIGINS || "")
   .map((origin) => origin.trim())
   .filter(Boolean);
 
+const corsOptions =
+  allowedOrigins.length > 0
+    ? { origin: allowedOrigins }
+    : process.env.NODE_ENV === "production"
+      ? { origin: false }
+      : {};
+
 app.disable("x-powered-by");
 app.use((_req, res, next) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
@@ -25,7 +33,7 @@ app.use((_req, res, next) => {
   next();
 });
 app.use(express.json({ limit: "1mb" }));
-app.use(cors(allowedOrigins.length > 0 ? { origin: allowedOrigins } : {}));
+app.use(cors(corsOptions));
 
 app.get("/", (_req, res) => {
   res.send("ChillSpace Backend API is running...");
@@ -33,6 +41,14 @@ app.get("/", (_req, res) => {
 
 app.get("/api/health", (_req, res) => {
   res.json({ status: "ok", service: "chillspace-backend" });
+});
+
+app.get("/api/ready", (_req, res) => {
+  const dbConnected = mongoose.connection.readyState === 1;
+  res.status(dbConnected ? 200 : 503).json({
+    status: dbConnected ? "ready" : "not_ready",
+    database: dbConnected ? "connected" : "disconnected",
+  });
 });
 
 app.use("/api/users", userRoutes);
@@ -48,7 +64,18 @@ app.use(errorHandler);
 
 export const startServer = async (port = PORT) => {
   await connectDB();
-  return app.listen(port, () => console.log(`Server running on port ${port}`));
+  const server = app.listen(port, () => console.log(`Server running on port ${port}`));
+
+  const shutdown = async () => {
+    server.close(async () => {
+      await disconnectDB();
+      process.exit(0);
+    });
+  };
+
+  process.once("SIGINT", shutdown);
+  process.once("SIGTERM", shutdown);
+  return server;
 };
 
 const isMainModule =
