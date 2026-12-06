@@ -1,11 +1,13 @@
 import crypto from 'crypto';
-import dotenv from 'dotenv';
 import mongoose from 'mongoose';
 import Razorpay from 'razorpay';
 import Booking from '../models/Booking.js';
 import Payment from '../models/Payment.js';
 
-dotenv.config();
+const DEFAULT_LIMIT = 20;
+const MAX_LIMIT = 100;
+
+let razorpayClient = null;
 
 export const canUserPayForBooking = (bookingRecord, user) => {
     if (!bookingRecord || !user) return false;
@@ -13,8 +15,6 @@ export const canUserPayForBooking = (bookingRecord, user) => {
     const requesterId = user.id ?? user._id;
     return Boolean(requesterId && bookingRecord.user?.toString() === String(requesterId));
 };
-
-let razorpayClient = null;
 
 const getRazorpayClient = () => {
     const keyId = process.env.RAZORPAY_KEY_ID;
@@ -52,10 +52,35 @@ export const verifyPaymentSignature = (orderId, paymentId, signature, secret) =>
     return crypto.timingSafeEqual(expectedBuf, providedBuf);
 };
 
-export const createOrder = async (req, res) => {
+export const createOrder = async (req, res, next) => {
     try {
-        const { amount, currency = 'INR' } = req.body ?? {};
-        const numericAmount = Number(amount);
+        if (!req.user?.id) {
+            return res.status(401).json({ message: 'Not authorized' });
+        }
+
+        const { booking, bookingId, amount, currency = 'INR' } = req.body ?? {};
+        const targetBooking = booking ?? bookingId;
+        let numericAmount;
+
+        if (targetBooking !== undefined && targetBooking !== null && targetBooking !== '') {
+            if (!mongoose.Types.ObjectId.isValid(targetBooking)) {
+                return res.status(400).json({ message: 'Invalid booking ID' });
+            }
+            const bookingRecord = await Booking.findById(targetBooking);
+            if (!bookingRecord) {
+                return res.status(404).json({ message: 'Booking not found' });
+            }
+            if (!canUserPayForBooking(bookingRecord, req.user)) {
+                return res.status(403).json({ message: 'Not authorized to pay for this booking' });
+            }
+            if (bookingRecord.status === 'cancelled') {
+                return res.status(400).json({ message: 'Cannot create payment order for a cancelled booking' });
+            }
+            numericAmount = Number(bookingRecord.totalAmount);
+        } else {
+            numericAmount = Number(amount);
+        }
+
         if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
             return res.status(400).json({ message: 'amount must be a positive number' });
         }
@@ -72,16 +97,17 @@ export const createOrder = async (req, res) => {
         const order = await client.orders.create({
             amount: amountInPaise,
             currency: normalizedCurrency,
-            receipt: `receipt_${Date.now()}`,
+            receipt: `rcpt_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+            ...(targetBooking ? { notes: { bookingId: String(targetBooking), userId: String(req.user.id) } } : {}),
         });
 
         return res.json(order);
     } catch (error) {
-        return res.status(500).json({ message: error.message });
+        return next(error);
     }
 };
 
-export const verifyPayment = async (req, res) => {
+export const verifyPayment = async (req, res, next) => {
     try {
         if (!req.user?.id) {
             return res.status(401).json({ message: 'Not authorized' });
@@ -102,11 +128,6 @@ export const verifyPayment = async (req, res) => {
             return res.status(400).json({ message: 'Valid booking ID is required' });
         }
 
-        const numericAmount = Number(amount);
-        if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
-            return res.status(400).json({ message: 'amount must be a positive number' });
-        }
-
         const secret = process.env.RAZORPAY_KEY_SECRET;
         if (!secret) {
             return res.status(500).json({ message: 'Payment gateway secret is not configured' });
@@ -125,16 +146,28 @@ export const verifyPayment = async (req, res) => {
             return res.status(400).json({ message: 'Cannot pay for a cancelled booking' });
         }
 
+        const expectedAmount = Number(bookingRecord.totalAmount);
+        if (amount !== undefined && amount !== null && amount !== '') {
+            const providedAmount = Number(amount);
+            if (!Number.isFinite(providedAmount) || Math.abs(providedAmount - expectedAmount) >= 0.01) {
+                return res.status(400).json({ message: 'Payment amount does not match booking total' });
+            }
+        }
+
         if (!verifyPaymentSignature(razorpay_order_id, razorpay_payment_id, razorpay_signature, secret)) {
             return res.status(400).json({ message: 'Invalid payment signature' });
         }
 
-        const existingPayment = await Payment.findOne({
-            razorpayOrderId: razorpay_order_id,
-            status: 'completed',
-        });
+        const existingPayment = await Payment.findOne({ razorpayOrderId: razorpay_order_id });
         if (existingPayment) {
-            return res.json(existingPayment);
+            const sameOwner = existingPayment.user?.toString() === String(req.user.id);
+            const sameBooking = existingPayment.booking?.toString() === String(targetBooking);
+            if (!sameOwner || !sameBooking) {
+                return res.status(403).json({ message: 'Payment order does not belong to this booking' });
+            }
+            if (existingPayment.status === 'completed') {
+                return res.json(existingPayment);
+            }
         }
 
         const normalizedCurrency =
@@ -143,7 +176,7 @@ export const verifyPayment = async (req, res) => {
         const payment = await Payment.create({
             user: req.user.id,
             booking: targetBooking,
-            amount: numericAmount,
+            amount: expectedAmount,
             currency: normalizedCurrency,
             razorpayPaymentId: razorpay_payment_id,
             razorpayOrderId: razorpay_order_id,
@@ -151,28 +184,38 @@ export const verifyPayment = async (req, res) => {
             status: 'completed',
         });
 
-        if (bookingRecord.status === 'pending') {
-            bookingRecord.status = 'confirmed';
-            await bookingRecord.save();
-        }
+        await Booking.findOneAndUpdate(
+            { _id: targetBooking, status: 'pending' },
+            { $set: { status: 'confirmed' } }
+        );
 
         return res.json(payment);
     } catch (error) {
-        return res.status(500).json({ message: error.message });
+        return next(error);
     }
 };
 
-export const getPaymentHistory = async (req, res) => {
+export const getPaymentHistory = async (req, res, next) => {
     try {
         if (!req.user?.id) {
             return res.status(401).json({ message: 'Not authorized' });
         }
 
+        const rawPage = Number.parseInt(String(req.query?.page ?? '1'), 10);
+        const rawLimit = Number.parseInt(String(req.query?.limit ?? DEFAULT_LIMIT), 10);
+        const page = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
+        const limit =
+            Number.isFinite(rawLimit) && rawLimit > 0
+                ? Math.min(rawLimit, MAX_LIMIT)
+                : DEFAULT_LIMIT;
+
         const payments = await Payment.find({ user: req.user.id })
             .populate('booking')
-            .sort({ createdAt: -1 });
+            .sort({ createdAt: -1 })
+            .skip((page - 1) * limit)
+            .limit(limit);
         return res.json(payments);
     } catch (error) {
-        return res.status(500).json({ message: error.message });
+        return next(error);
     }
 };
