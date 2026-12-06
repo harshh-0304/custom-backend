@@ -1,8 +1,7 @@
 import User from '../models/User.js';
 import jwt from 'jsonwebtoken';
-import dotenv from 'dotenv';
 
-dotenv.config();
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export const sanitizeUser = (user) => {
     const raw = typeof user?.toObject === 'function' ? user.toObject() : { ...user };
@@ -17,27 +16,27 @@ const generateToken = (user) => {
     if (!secret) {
         throw new Error('Server misconfigured: JWT_SECRET is not set');
     }
-    return jwt.sign({ id: user._id }, secret, { expiresIn: '30d' });
+    return jwt.sign({ id: user._id }, secret, { algorithm: 'HS256', expiresIn: '30d' });
 };
 
-export const registerUser = async (req, res) => {
+export const registerUser = async (req, res, next) => {
     try {
         const { name, email, password } = req.body ?? {};
         const normalizedEmail = normalizeEmail(email);
 
-        if (typeof name !== 'string' || !name.trim()) {
-            return res.status(400).json({ message: 'Name is required' });
+        if (typeof name !== 'string' || !name.trim() || name.trim().length > 120) {
+            return res.status(400).json({ message: 'Valid name (1-120 characters) is required' });
         }
-        if (!normalizedEmail || !normalizedEmail.includes('@')) {
+        if (!normalizedEmail || normalizedEmail.length > 254 || !EMAIL_REGEX.test(normalizedEmail)) {
             return res.status(400).json({ message: 'Valid email is required' });
         }
-        if (typeof password !== 'string' || password.length < 6) {
-            return res.status(400).json({ message: 'Password must be at least 6 characters' });
+        if (typeof password !== 'string' || password.length < 8 || password.length > 72) {
+            return res.status(400).json({ message: 'Password must be 8 to 72 characters' });
         }
 
         const userExists = await User.findOne({ email: normalizedEmail });
         if (userExists) {
-            return res.status(400).json({ message: 'User already exists' });
+            return res.status(409).json({ message: 'User already exists' });
         }
 
         const user = await User.create({
@@ -51,20 +50,20 @@ export const registerUser = async (req, res) => {
             user: sanitizeUser(user),
         });
     } catch (error) {
-        return res.status(500).json({ message: error.message });
+        return next(error);
     }
 };
 
-export const loginUser = async (req, res) => {
+export const loginUser = async (req, res, next) => {
     try {
         const { email, password } = req.body ?? {};
         const normalizedEmail = normalizeEmail(email);
 
-        if (!normalizedEmail || typeof password !== 'string' || !password) {
+        if (!normalizedEmail || typeof password !== 'string' || !password || password.length > 72) {
             return res.status(400).json({ message: 'Email and password are required' });
         }
 
-        const user = await User.findOne({ email: normalizedEmail });
+        const user = await User.findOne({ email: normalizedEmail }).select('+password');
         if (!user || !(await user.matchPassword(password))) {
             return res.status(401).json({ message: 'Invalid email or password' });
         }
@@ -74,25 +73,15 @@ export const loginUser = async (req, res) => {
             user: sanitizeUser(user),
         });
     } catch (error) {
-        return res.status(500).json({ message: error.message });
+        return next(error);
     }
 };
 
 export const getUserProfile = async (req, res) => {
-    try {
-        if (!req.user?.id) {
-            return res.status(401).json({ message: 'Not authorized' });
-        }
-
-        const user = await User.findById(req.user.id).select('-password');
-        if (!user) {
-            return res.status(404).json({ message: 'User not found' });
-        }
-
-        return res.json(user);
-    } catch (error) {
-        return res.status(500).json({ message: error.message });
+    if (!req.user) {
+        return res.status(401).json({ message: 'Not authorized' });
     }
+    return res.json(sanitizeUser(req.user));
 };
 
 export { registerUser as register, loginUser as login };
