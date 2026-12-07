@@ -45,9 +45,12 @@ app.get("/api/health", (_req, res) => {
 
 app.get("/api/ready", (_req, res) => {
   const dbConnected = mongoose.connection.readyState === 1;
-  res.status(dbConnected ? 200 : 503).json({
-    status: dbConnected ? "ready" : "not_ready",
+  const jwtConfigured = Boolean(process.env.JWT_SECRET?.trim());
+  const ready = dbConnected && jwtConfigured;
+  res.status(ready ? 200 : 503).json({
+    status: ready ? "ready" : "not_ready",
     database: dbConnected ? "connected" : "disconnected",
+    jwtConfigured,
   });
 });
 
@@ -68,8 +71,15 @@ export const startServer = async (port = PORT) => {
 
   const shutdown = async () => {
     server.close(async () => {
-      await disconnectDB();
-      process.exit(0);
+      let exitCode = 0;
+      try {
+        await disconnectDB();
+      } catch (err) {
+        console.error("Error during MongoDB disconnect:", err);
+        exitCode = 1;
+      } finally {
+        process.exit(exitCode);
+      }
     });
   };
 
