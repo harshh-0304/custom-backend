@@ -28,6 +28,11 @@ const getRazorpayClient = () => {
     return razorpayClient;
 };
 
+const normalizeCurrencyCode = (currency) => {
+    const code = typeof currency === 'string' && currency.trim() ? currency.trim().toUpperCase() : 'INR';
+    return /^[A-Z]{3}$/.test(code) ? code : null;
+};
+
 export const verifyPaymentSignature = (orderId, paymentId, signature, secret) => {
     if (
         typeof orderId !== 'string' || !orderId ||
@@ -76,6 +81,9 @@ export const createOrder = async (req, res, next) => {
             if (bookingRecord.status === 'cancelled') {
                 return res.status(400).json({ message: 'Cannot create payment order for a cancelled booking' });
             }
+            if (bookingRecord.status === 'confirmed') {
+                return res.status(400).json({ message: 'Booking is already paid and confirmed' });
+            }
             numericAmount = Number(bookingRecord.totalAmount);
         } else {
             numericAmount = Number(amount);
@@ -90,8 +98,10 @@ export const createOrder = async (req, res, next) => {
             return res.status(400).json({ message: 'amount must be at least 1 paisa' });
         }
 
-        const normalizedCurrency =
-            typeof currency === 'string' && currency.trim() ? currency.trim().toUpperCase() : 'INR';
+        const normalizedCurrency = normalizeCurrencyCode(currency);
+        if (!normalizedCurrency) {
+            return res.status(400).json({ message: 'currency must be a 3-letter ISO code' });
+        }
 
         const client = getRazorpayClient();
         const order = await client.orders.create({
@@ -168,10 +178,17 @@ export const verifyPayment = async (req, res, next) => {
             if (existingPayment.status === 'completed') {
                 return res.json(existingPayment);
             }
+            return res.status(409).json({ message: `Payment order is already ${existingPayment.status}` });
         }
 
-        const normalizedCurrency =
-            typeof currency === 'string' && currency.trim() ? currency.trim().toUpperCase() : 'INR';
+        if (bookingRecord.status === 'confirmed') {
+            return res.status(400).json({ message: 'Booking is already paid and confirmed' });
+        }
+
+        const normalizedCurrency = normalizeCurrencyCode(currency);
+        if (!normalizedCurrency) {
+            return res.status(400).json({ message: 'currency must be a 3-letter ISO code' });
+        }
 
         const payment = await Payment.create({
             user: req.user.id,
